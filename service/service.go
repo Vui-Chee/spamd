@@ -67,7 +67,7 @@ func listen(port int) (net.Listener, error) {
 }
 
 func start(l net.Listener) {
-	watcher = newFileWatcher(false)
+	watcher = newFileWatcher()
 	mux := middleware.RegexpHandler{
 		AdditionalCheck: redirectIfNotMarkdown,
 	}
@@ -79,7 +79,6 @@ func start(l net.Listener) {
 
 	// Must call this before main thread is blocked
 	// http.Serve.
-	watcher.harness.loops = endless_loop
 	watcher.Watch()
 
 	log.Fatal(http.Serve(l, wrapper))

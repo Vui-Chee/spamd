@@ -24,6 +24,7 @@ func closeOnCtrlC() {
 
 	go func() {
 		<-interrupt
+		signal.Stop(interrupt) // A second Ctrl-C can interrupt graceful shutdown.
 		// Close all websocket connections before exiting.
 		service.Shutdown()
 		os.Exit(1)

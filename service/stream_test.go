@@ -12,7 +12,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	testutils "spamd/internal/testing"
 	"spamd/service/config"
 )
 
@@ -20,7 +19,7 @@ func TestConstructFileWatcher(t *testing.T) {
 	var want string
 	var got string
 
-	watcher := newFileWatcher(false)
+	watcher := newFileWatcher()
 	if watcher == nil {
 		t.Error("got <nil>; want &FileWatcher{}")
 	}
@@ -39,7 +38,7 @@ func TestConstructFileWatcher(t *testing.T) {
 }
 
 func TestAddNewConnection(t *testing.T) {
-	watcher := newFileWatcher(true)
+	watcher := newFileWatcher()
 	// Create mock ws connection.
 	c := &websocket.Conn{}
 
@@ -86,13 +85,10 @@ func (c *MockWebsocketConn) WriteMessage(messageType int, data []byte) error {
 }
 
 func TestDeleteConnection(t *testing.T) {
-	watcher := newFileWatcher(true)
+	watcher := newFileWatcher()
 	file := "test.md"
 
-	targetConn := &conn{
-		Ch:   make(chan string),
-		Conn: &MockWebsocketConn{},
-	}
+	targetConn := newConn(&MockWebsocketConn{})
 
 	// Initially no connections in map.
 	watcher.files[file] = &connCluster{}
@@ -127,7 +123,7 @@ func TestMultipleAddConn(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 
-	watcher := newFileWatcher(true)
+	watcher := newFileWatcher()
 	for i := 0; i < len(files); i++ {
 		file := files[i]
 		wg.Add(1)
@@ -167,31 +163,23 @@ func TestCloseConnection(t *testing.T) {
 	file, _ := os.CreateTemp(".", "*")
 	defer os.Remove(file.Name())
 
-	watcher := newFileWatcher(true)
+	watcher := newFileWatcher()
 	resourceUri := config.RefreshPrefix + file.Name()[1:]
 
-	s, _, err := createMockWsConn(resourceUri, watcher.RefreshContent)
-	defer s.Close()
+	finished := make(chan struct{})
+	s, ws, err := createMockWsConn(resourceUri, func(w http.ResponseWriter, r *http.Request) {
+		defer close(finished)
+		watcher.RefreshContent(w, r)
+	})
 	if err != nil {
-		t.Error(err)
+		t.Fatal(err)
 	}
-
-	filepath := file.Name()[2:]
-
-	// Deactivate timestamp.
-	testutils.NoTimestamp()
-
-	cluster := watcher.files[filepath]
-	for _, conn := range cluster.conns {
-		conn.Trigger(close_conn)
-	}
-
-	want := close_conn
-	for _, conn := range cluster.conns {
-		got := <-conn.Ch
-		if got != want {
-			t.Errorf("got %s; want %s", got, want)
-		}
+	defer s.Close()
+	ws.Close()
+	select {
+	case <-finished:
+	case <-time.After(2 * time.Second):
+		t.Fatal("closed tab handler stuck")
 	}
 }
 
@@ -206,8 +194,8 @@ actual HTML.
 `)
 	defer os.Remove(file.Name())
 
-	watcher := newFileWatcher(true)
-	watcher.harness.loops = 0 // Don't run main loop
+	watcher := newFileWatcher()
+
 	resourceUri := config.RefreshPrefix + file.Name()[1:]
 
 	s, ws, err := createMockWsConn(resourceUri, watcher.RefreshContent)
@@ -216,6 +204,7 @@ actual HTML.
 		t.Error(err)
 	}
 
+	defer ws.Close()
 	// Read from websocket.
 	_, got, err := ws.ReadMessage()
 	if err != nil {
@@ -232,74 +221,31 @@ actual HTML.</p>
 	}
 }
 
-func TestTriggerWriteOnWatch(t *testing.T) {
-	file, _ := os.CreateTemp(".", "*")
-	defer os.Remove(file.Name())
-	info, _ := file.Stat()
-	filepath := file.Name()[2:]
-
-	watcher := newFileWatcher(true)
-	// Setup fake conn struct.
-	watcher.files[filepath] = &connCluster{
-		Lastmodifed: info.ModTime(),
-		conns: []*conn{
-			{
-				Ch: make(chan string),
-			},
-		},
+func TestWatcherNotificationsAndShutdown(t *testing.T) {
+	path := t.TempDir() + "/file.md"
+	if err := os.WriteFile(path, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
 	}
-
-	watcher.harness.useWaitGroup = true
-	watcher.watchInv = 0 // No delay between each loop.
-	watcher.harness.wg.Add(1)
-	watcher.Watch()
-	watcher.harness.wg.Wait() // wait for goroutine to start.
-
-	// Space out the write time, otherwise, the difference in
-	// time may be negligible.
-	time.Sleep(30 * time.Millisecond)
-	file.WriteString("Next paragraph.")
-
-	// Check if channel is written to with correct message.
-	for _, conn := range watcher.files[filepath].conns {
-		msg := <-conn.Ch
-		if msg != write_success {
-			t.Errorf("got %s; want %s", msg, write_success)
-		}
+	watcher := newFileWatcher()
+	c := watcher.AddConn(path, time.Time{}, &MockWebsocketConn{})
+	changes := watcher.changes()
+	if len(changes) != 1 || changes[0] != (notification{c, write_success}) {
+		t.Fatalf("unexpected update: %v", changes)
 	}
-}
-
-func TestTriggerErrorOnWatch(t *testing.T) {
-	file, _ := os.CreateTemp(".", "*")
-	file.WriteString("# First Page")
-	info, _ := file.Stat()
-	filepath := file.Name()[2:]
-
-	watcher := newFileWatcher(true)
-	// Setup fake conn struct.
-	watcher.files[filepath] = &connCluster{
-		Lastmodifed: info.ModTime(),
-		conns: []*conn{
-			{
-				Ch:   make(chan string),
-				Conn: &MockWebsocketConn{},
-			},
-		},
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
 	}
-	watcher.harness.useWaitGroup = true
-	watcher.watchInv = 0 // No delay between each loop.
-	watcher.harness.wg.Add(1)
-	watcher.Watch()
-	watcher.harness.wg.Wait() // wait for goroutine to start.
-
-	// Now drop file, should trigger err during sys.Modtime
-	time.Sleep(30 * time.Millisecond)
-	os.Remove(file.Name())
-
-	for _, conn := range watcher.files[filepath].conns {
-		msg := <-conn.Ch
-		if msg != error_read {
-			t.Errorf("got %s; want %s", msg, error_read)
-		}
+	changes = watcher.changes()
+	if len(changes) != 1 || changes[0] != (notification{c, error_read}) {
+		t.Fatalf("unexpected removal: %v", changes)
+	}
+	// No handler can receive this outstanding notification after the tab exits.
+	returned := make(chan struct{})
+	go func() { c.Trigger(changes[0].event); close(returned) }()
+	watcher.CloseAllConn()
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown left notification blocked")
 	}
 }

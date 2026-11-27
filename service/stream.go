@@ -15,32 +15,12 @@ import (
 )
 
 const (
-	endless_loop = -1
 
 	// Messages for each connection.
 	write_success = "success"
 	error_read    = "error_read"
 	close_conn    = "close"
 )
-
-// This struct is used to store all information used during testing.
-type testHarness struct {
-	// Used in testing to control number of iterations of main listener loop.
-	loops int
-	// Currently used to wait for main loop (RefreshContent) to start before
-	// writing to test file.
-	wg *sync.WaitGroup
-	// Determine whether to use wg or not.
-	useWaitGroup bool
-}
-
-func newTestHarness() testHarness {
-	return testHarness{
-		loops:        1,
-		wg:           new(sync.WaitGroup),
-		useWaitGroup: false,
-	}
-}
 
 // This interface is created following the API in
 // gorilla/websocket. Only contains methods that will
@@ -59,7 +39,8 @@ type conn struct {
 	// Any event that occurs on the WS connection may
 	// trigger actions in other goroutines. So this
 	// channel help facilitate that.
-	Ch chan string
+	Ch   chan string
+	done chan struct{}
 
 	// gorilla/websocket
 	Conn websocketConn
@@ -69,7 +50,10 @@ func (c *conn) Trigger(event string) error {
 	if event == write_success ||
 		event == close_conn ||
 		event == error_read {
-		c.Ch <- event
+		select {
+		case c.Ch <- event:
+		case <-c.done:
+		}
 		return nil
 	}
 	return fmt.Errorf("No such connection event.")
@@ -78,6 +62,7 @@ func (c *conn) Trigger(event string) error {
 func newConn(c websocketConn) *conn {
 	return &conn{
 		Ch:   make(chan string),
+		done: make(chan struct{}),
 		Conn: c,
 	}
 }
@@ -99,16 +84,10 @@ func (c *conn) SendConvertedMarkdownFromFile(filepath string) error {
 	return nil
 }
 
-func (c *conn) OnReadConn(event string) (int, []byte, error) {
-	ty, data, err := c.Conn.ReadMessage()
-
-	// NOTE: someone must receive this otherwise, this will block.
-	c.Trigger(event)
-
-	if err != nil {
-		return -1, nil, err
-	}
-	return ty, data, err
+// Only the caller that removes this connection from the registry closes it.
+func (c *conn) close() {
+	close(c.done)
+	c.Conn.Close()
 }
 
 type connCluster struct {
@@ -127,9 +106,6 @@ type fileWatcher struct {
 
 	// Number of milliseconds between each subsequent file reads.
 	watchInv time.Duration
-
-	// Initialized during testing.
-	harness testHarness
 }
 
 func (f *fileWatcher) AddConn(filepath string, modtime time.Time, c websocketConn) *conn {
@@ -152,61 +128,35 @@ func (f *fileWatcher) AddConn(filepath string, modtime time.Time, c websocketCon
 	return newConn
 }
 
-func (f *fileWatcher) DeleteConn(filepath string, targetConn *conn) error {
+func (f *fileWatcher) DeleteConn(filepath string, target *conn) error {
 	f.lock.Lock()
-	defer f.lock.Unlock()
-
-	var index int = -1
-	cluster, ok := f.files[filepath]
-	if !ok {
-		// File does not exist in map.
-		return fmt.Errorf("%s not found in map.", filepath)
-	}
-
-	for i, conn := range cluster.conns {
-		if conn == targetConn {
-			index = i
-			break
+	if cluster := f.files[filepath]; cluster != nil {
+		for i, c := range cluster.conns {
+			if c != target {
+				continue
+			}
+			cluster.conns = append(cluster.conns[:i], cluster.conns[i+1:]...)
+			if len(cluster.conns) == 0 {
+				delete(f.files, filepath)
+			}
+			f.lock.Unlock()
+			target.close()
+			return nil
 		}
 	}
-
-	// Connection not found.
-	if index == -1 {
-		return fmt.Errorf("Connection %v not found for %s", targetConn, filepath)
-	}
-
-	// Closes underlying network connection.
-	cluster.conns[index].Conn.Close()
-
-	updatedConnections := append(cluster.conns[:index], cluster.conns[index+1:]...)
-	if len(updatedConnections) == 0 {
-		// No more connections to this file, so drop key-value pair.
-		delete(f.files, filepath)
-	} else {
-		cluster.conns = updatedConnections
-	}
-
-	return nil
-}
-
-func (f *fileWatcher) CloseClusterConn(filepath string) {
-	cluster, ok := f.files[filepath]
-	if ok {
-		for _, c := range cluster.conns {
-			c.Conn.Close()
-		}
-	}
-
-	delete(f.files, filepath)
+	f.lock.Unlock()
+	return fmt.Errorf("connection not found for %s", filepath)
 }
 
 func (f *fileWatcher) CloseAllConn() {
 	f.lock.Lock()
-	defer f.lock.Unlock()
-
-	// Delete all clusters.
-	for filepath := range f.files {
-		f.CloseClusterConn(filepath)
+	files := f.files
+	f.files = make(map[string]*connCluster)
+	f.lock.Unlock()
+	for _, cluster := range files {
+		for _, c := range cluster.conns {
+			c.close()
+		}
 	}
 }
 
@@ -227,13 +177,16 @@ func (f *fileWatcher) RefreshContent(w http.ResponseWriter, r *http.Request) {
 	// Create new websocket connection.
 	var upgrader = websocket.Upgrader{}
 	wsConn, err := upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
 	// Add mapping storing the connection.
 	conn := f.AddConn(filepath, modtime, wsConn)
 	defer f.DeleteConn(filepath, conn) // Close() will be called here
 
 	// Read first page
 	if err := conn.SendConvertedMarkdownFromFile(filepath); err != nil {
-		log.Fatalln(err)
+		log.Println(err)
 		return
 	}
 
@@ -243,32 +196,24 @@ func (f *fileWatcher) RefreshContent(w http.ResponseWriter, r *http.Request) {
 	// You must listen inside another goroutine, since
 	// ReadMessage() is blocking.
 	go func() {
-		for {
-			conn.OnReadConn(close_conn)
-		}
+		conn.Conn.ReadMessage()
+		conn.Trigger(close_conn)
 	}()
-
 	for {
-		// Used during testing only.
-		if f.harness.loops > 0 {
-			f.harness.loops--
-		} else if f.harness.loops == 0 {
-			break
-		}
-
 		select {
+		case <-conn.done:
+			return
 		case msg := <-conn.Ch:
 			if msg == error_read {
-				// During such error, file will be deleted from
-				// trackFiles & messageChannels during Watch().
+				// Deferred cleanup removes this connection.
 				log.Printf("Error watching file. %s is either deleted/renamed/moved.\n", filepath)
 				return
 			}
 
 			if msg == write_success {
 				if err := conn.SendConvertedMarkdownFromFile(filepath); err != nil {
-					log.Fatalln(err)
-					continue
+					log.Println(err)
+					return
 				}
 			}
 
@@ -280,61 +225,45 @@ func (f *fileWatcher) RefreshContent(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type notification struct {
+	conn  *conn
+	event string
+}
+
+func (f *fileWatcher) changes() []notification {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	var pending []notification
+	for path, cluster := range f.files {
+		modtime, err := sys.Modtime(path)
+		event := write_success
+		if err != nil {
+			event = error_read
+		} else {
+			if cluster.Lastmodifed.Equal(modtime) {
+				continue
+			}
+			cluster.Lastmodifed = modtime
+			fmt.Printf("%s was modified at: %s\n", path, time.Now().Local())
+		}
+		for _, c := range cluster.conns {
+			pending = append(pending, notification{c, event})
+		}
+	}
+	return pending
+}
+
 func (f *fileWatcher) Watch() {
 	go func() {
-		// Only relevant during testing.
-		if f.harness.useWaitGroup {
-			f.harness.wg.Done()
-		}
-
 		for {
 			time.Sleep(f.watchInv)
-
-			func() {
-				f.lock.Lock()
-				defer f.lock.Unlock()
-
-				for filepath := range f.files {
-					newModtime, err := sys.Modtime(filepath)
-					if err != nil {
-						cluster := f.files[filepath]
-						// Signal each connection to this file that the
-						// file cannot be found.
-						for _, conn := range cluster.conns {
-							conn.Trigger(error_read)
-						}
-						f.CloseClusterConn(filepath)
-						log.Printf("Watch(): %s cannot be found\n", filepath)
-						continue
-					}
-
-					cluster := f.files[filepath]
-					if cluster.Lastmodifed != newModtime {
-						fmt.Printf("%s was modified at: %s\n", filepath, time.Now().Local())
-
-						// Update Lastmodifed time, otherwise it will be different each time.
-						cluster.Lastmodifed = newModtime
-
-						for _, conn := range cluster.conns {
-							conn.Trigger(write_success)
-						}
-					}
-				}
-			}()
+			for _, change := range f.changes() {
+				change.conn.Trigger(change.event)
+			}
 		}
 	}()
 }
 
-func newFileWatcher(useHarness bool) *fileWatcher {
-	watcher := &fileWatcher{
-		files:    make(map[string]*connCluster),
-		lock:     sync.Mutex{},
-		watchInv: time.Duration(300 * time.Millisecond),
-	}
-
-	if useHarness {
-		watcher.harness = newTestHarness()
-	}
-
-	return watcher
+func newFileWatcher() *fileWatcher {
+	return &fileWatcher{files: make(map[string]*connCluster), watchInv: 300 * time.Millisecond}
 }
