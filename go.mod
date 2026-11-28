@@ -15,3 +15,8 @@ require (
 	github.com/dlclark/regexp2 v1.11.0 // indirect
 	golang.org/x/net v0.17.0 // indirect
 )
+
+replace (
+	github.com/alecthomas/chroma/v2 => github.com/alecthomas/chroma/v2 v2.14.0
+	golang.org/x/net => golang.org/x/net v0.17.0
+)
