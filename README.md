@@ -1,78 +1,59 @@
-# spamd :fire: 
+<h1 align="center">spamd</h1>
 
-[![Build status](https://img.shields.io/github/actions/workflow/status/vui-chee/spamd/test.yml)](https://github.com/vui-chee/spamd/actions)
-[![Go](https://img.shields.io/github/go-mod/go-version/vui-chee/spamd)](https://github.com/vui-chee/spamd)
+<p align="center">
+  Preview multiple Markdown files in your browser as you edit.
+</p>
 
-spamd is a tool which allows you to **mass preview** Github flavoured markdowns before
-commiting them.
+<hr>
 
-![demo](https://github.com/Vui-Chee/spamd/blob/master/assets/demo.png?raw=true)
+`spamd` serves GitHub-flavored Markdown from your working directory. Each file opens in its own browser tab and renders when you visit it. You can switch between light and dark mode and choose a syntax-highlighting theme for code blocks.
 
-## Features
+![Markdown preview in spamd](assets/demo.png)
 
-* Preview rendered markdowns as you edit
-* Open multiple markdown documents easily (using your default browser)
-* Only render contents when you visit tab/window
-* Can change code block color theme :rainbow:
-* Light/Dark toggle :sunny:/:new_moon:
-* Auto-close tabs when the server is closed
+## Why?
+
+When a change spans a README and several guides, you can preview them together before committing. Start `spamd` once, keep editing in your usual editor, and switch tabs to review each document.
 
 ## Install
 
-### macOS/Linux
-
-Install the latest version for your system:
+On macOS or Linux, download and run the installer:
 
 ```sh
-curl -sS https://raw.githubusercontent.com/Vui-Chee/spamd/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Vui-Chee/tool-releases/master/hammers/spamd/install.sh -o install-spamd.sh && sh install-spamd.sh
 ```
 
-### Windows
+The installer places `spamd` in `/usr/local/bin`. For manual downloads, supported platforms, and a user-local installation, see the [installation guide](https://github.com/Vui-Chee/tool-releases/tree/master/hammers/spamd).
 
-Download the release [package](https://github.com/Vui-Chee/spamd/releases/download/v0.1.5/spamd_windows_amd64.exe)
-directly.
-
-### Using Go
-
-If you have already installed [go](https://go.dev/dl/), you can run `go get github.com/vui-chee/spamd` or
-`go install github.com/vui-chee/spamd@latest`.
+To install from a source checkout with Go, run `go install .` in the repository root.
 
 ## Usage
 
-Run :point_right: `spamd`. This by default opens `README.md` if it exists in the current working directory.
-
-Otherwise, do any of the following:
+Run `spamd` in a directory containing a `README.md` to preview it. To open specific files or all Markdown files in a directory, pass their paths:
 
 ```sh
-# Example usage
-spamd * # open all markdowns in current directory
-spamd target-directory/* # open all markdowns in target directory
-spamd [file1.md] [file2.md] ... # open specific markdowns
+spamd README.md CHANGELOG.md
+spamd sample-markdowns/*.md
 ```
 
-For all other features, run `spamd --help`.
-
-#### Closing tabs
-
-Simply `ctrl-c` to shutdown the server and close all opened tabs.
+Use `spamd --help` to see the available options. Press **Ctrl-C** to stop the server and close its preview tabs.
 
 ## Development
 
-### Run
+Run a preview from the checkout:
 
-`go run spamd.go`
+```sh
+go run . README.md
+```
 
-### Building
+Run the tests and build a local binary:
 
-`go build -ldflags="-s -w"`
+```sh
+go test ./...
+go build -ldflags="-s -w" .
+```
 
-### Frontend 
-
-The static frontend files used will be *embedded* inside `service/frontend`. The css
-is generated with [generate-github-markdown-css](https://github.com/sindresorhus/generate-github-markdown-css) package along with customizations.
+The binary embeds the frontend from `service/frontend`. Its stylesheet includes customizations to the output of [generate-github-markdown-css](https://github.com/sindresorhus/generate-github-markdown-css).
 
 ## Contributing
 
-1. Check the open issues or open a new issue to start a discussion around your feature idea or the bug you found
-2. Fork the repository and make your changes
-3. Open a new pull request
+Check the open issues or start a discussion about your feature or bug. Fork the repository, make your changes, and open a pull request.
