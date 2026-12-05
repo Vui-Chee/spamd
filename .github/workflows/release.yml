@@ -1,0 +1,134 @@
+name: Release spamd
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing spamd release tag (e.g. v0.1.1)
+        required: true
+        type: string
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+env:
+  RELEASE_REPO: Vui-Chee/tool-releases
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    outputs:
+      source: ${{ steps.build.outputs.source }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22.x"
+      - name: Build and verify binaries
+        id: build
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          sh -e build.sh
+          version=$(./spamd_linux_amd64 -v)
+          if [[ "$RELEASE_TAG" != "v$version" ]]; then
+            echo "::error::Tag $RELEASE_TAG does not match binary version $version"
+            exit 1
+          fi
+          echo "source=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spamd-binaries
+          path: spamd_*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-spamd-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - name: Prepare public release notes
+        env:
+          BUILT_SOURCE: ${{ needs.build.outputs.source }}
+        id: metadata
+        run: |
+          notes="$RUNNER_TEMP/notes"
+          # Restrict git describe to reachable release tags in the source repo.
+          matches=()
+          while IFS= read -r tag; do
+            if [[ "$tag" != "$RELEASE_TAG" && "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              matches+=(--match "$tag")
+            fi
+          done < <(git tag --merged HEAD)
+          if (( ${#matches[@]} )); then
+            previous=$(git describe --tags --abbrev=0 "${matches[@]}" HEAD)
+            printf 'Changes since %s\n\n' "$previous" > "$notes"
+            git log --format='- %s' "$previous..HEAD" >> "$notes"
+          elif [[ "$(git cat-file -t "refs/tags/$RELEASE_TAG")" == tag ]]; then
+            git for-each-ref --format='%(contents:subject)%0a%0a%(contents:body)' "refs/tags/$RELEASE_TAG" > "$notes"
+          else
+            git log -1 --format='%s' HEAD > "$notes"
+          fi
+          source=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
+          [[ "$source" == "$BUILT_SOURCE" ]]
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+          source_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          printf '\nBuilt from [%s](%s/tree/%s) at commit [%s](%s/commit/%s).\n' \
+            "$RELEASE_TAG" "$source_url" "$RELEASE_TAG" \
+            "$source" "$source_url" "$source" >> "$notes"
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.RELEASE_REPO }}
+          token: ${{ secrets.TOOL_RELEASES_TOKEN }}
+          path: destination
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: spamd-binaries
+          path: binaries
+      - name: Commit release notes and publish binaries
+        working-directory: destination
+        env:
+          GH_TOKEN: ${{ secrets.TOOL_RELEASES_TOKEN }}
+          GH_REPO: ${{ env.RELEASE_REPO }}
+          SOURCE: ${{ steps.metadata.outputs.source }}
+        run: |
+          tag="spamd-$RELEASE_TAG"
+          binaries=(../binaries/spamd_{darwin_amd64,darwin_arm64,linux_amd64,linux_arm})
+          for binary in "${binaries[@]}"; do test -s "$binary"; done
+
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            commit=$(git rev-parse "$tag^{commit}")
+            [[ "$(git show -s --format='%(trailers:key=Spamd-source,valueonly)' "$commit")" == "$SOURCE" ]]
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit --allow-empty -m "Release spamd $RELEASE_TAG" -m "$(cat "$RUNNER_TEMP/notes")" -m "Spamd-source: $SOURCE"
+            git tag "$tag"
+            git push --atomic origin "HEAD:refs/heads/$(git branch --show-current)" "refs/tags/$tag"
+          fi
+
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            [[ "$draft" == true ]] || exit 0
+          else
+            gh release create "$tag" --verify-tag --draft --title "$tag" --notes-file "$RUNNER_TEMP/notes"
+          fi
+          gh release upload "$tag" "${binaries[@]}" --clobber
+          gh release edit "$tag" --draft=false
