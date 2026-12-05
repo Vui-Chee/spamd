@@ -68,7 +68,7 @@ func init() {
 	testdir, err = testtools.SetupFS(prefix, subpaths)
 
 	if err != nil {
-		fmt.Fprintf(os.Stderr, err.Error())
+		fmt.Fprint(os.Stderr, err)
 		testtools.Teardown(testdir)
 		os.Exit(1)
 	}

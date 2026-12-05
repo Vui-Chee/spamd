@@ -21,8 +21,7 @@ func Exec(syscmd Commands) error {
 
 func ErrorAndExit(msg string) {
 	if msg != "" {
-		fmt.Fprintf(os.Stderr, msg)
-		fmt.Fprintf(os.Stderr, "\n\n")
+		fmt.Fprintf(os.Stderr, "%s\n\n", msg)
 	}
 	os.Exit(1)
 }
