@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	beginUsage = "Usage: spamd [options...] <path-to-markdown>\nOptions:"
+	beginUsage = "Usage: spamd [options...] [path-to-markdown ...]\nWith no paths, open *.md files in the current directory.\nOptions:"
 	endUsage   = `Additionally, if you want to persist any of this configs, you can
 create a .spamd JSON file at your ROOT directory containing:
 

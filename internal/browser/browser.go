@@ -2,13 +2,12 @@ package browser
 
 import (
 	"flag"
+	"net/url"
+	"os"
 	"os/exec"
+	"strings"
 
 	"spamd/internal/sys"
-)
-
-const (
-	defaultMarkdown = "README.md"
 )
 
 type BrowserDelegate struct {
@@ -28,26 +27,32 @@ func Commands(url string) sys.Commands {
 }
 
 func MassOpen(baseUrl string, nobrowser bool) {
-	var filepath string = defaultMarkdown
-	if flag.NArg() >= 1 {
-		for i := 0; i < len(flag.Args()); i++ {
-			filepath := flag.Args()[i]
-
-			if !sys.IsFileWithExt(filepath, ".md") {
-				sys.Eprintf("%s is not a markdown document.\n", filepath)
-			} else if !sys.Exists(filepath) {
-				sys.Eprintf("%s does not exist.\n", filepath)
-			} else {
-				if !nobrowser {
-					go func() {
-						sys.Exec(Commands(baseUrl + "/" + filepath))
-					}()
-				}
+	paths := flag.Args()
+	if len(paths) == 0 {
+		if nobrowser {
+			return
+		}
+		entries, err := os.ReadDir(".")
+		if err != nil {
+			sys.Eprintf("Cannot list Markdown files: %v\n", err)
+			return
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if !entry.IsDir() && !strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".md") {
+				paths = append(paths, name)
 			}
 		}
-	} else {
-		if !nobrowser && sys.IsFileWithExt(filepath, ".md") && sys.Exists(filepath) {
-			sys.Exec(Commands(baseUrl + "/" + filepath))
+	}
+
+	for _, path := range paths {
+		if !sys.IsFileWithExt(path, ".md") {
+			sys.Eprintf("%s is not a markdown document.\n", path)
+			continue
+		}
+		if !nobrowser {
+			target := url.URL{Path: "/" + path}
+			go sys.Exec(Commands(baseUrl + target.EscapedPath()))
 		}
 	}
 }
