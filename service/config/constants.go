@@ -4,6 +4,7 @@ import "fmt"
 
 const (
 	RefreshPrefix = "/__/refresh"
+	MermaidPath   = "/__/mermaid.js"
 	StylesPrefix  = "/__/styles"
 
 	// Matches these image types.

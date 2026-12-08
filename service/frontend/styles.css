@@ -1223,3 +1223,11 @@ input:checked + .slider > .thumb {
 
   visibility: hidden;
 }
+
+.mermaid-diagram {
+  background: white;
+  color: #24292f;
+  overflow-x: auto;
+  padding: 1rem;
+  text-align: center;
+}

@@ -251,11 +251,51 @@
       nodes.forEach((node) => node.setAttribute(name, val));
     }
 
+    let mermaidLoader;
+    let diagramId = 0;
+
+    function loadMermaid() {
+      if (!mermaidLoader) {
+        mermaidLoader = new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = "{{.MermaidPath}}";
+          script.onload = () => {
+            mermaid.initialize({ startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true });
+            resolve(mermaid);
+          };
+          script.onerror = () => {
+            mermaidLoader = undefined;
+            reject(new Error("Could not load the Mermaid renderer"));
+          };
+          document.head.append(script);
+        });
+      }
+      return mermaidLoader;
+    }
+
+    async function renderDiagram(code) {
+      const block = code.parentElement;
+      try {
+        const renderer = await loadMermaid();
+        if (!block.isConnected) return;
+        const { svg } = await renderer.render("mermaid-" + ++diagramId, code.textContent);
+        const diagram = document.createElement("div");
+        diagram.className = "mermaid-diagram";
+        diagram.innerHTML = svg;
+        block.replaceWith(diagram);
+      } catch (error) {
+        const message = document.createElement("p");
+        message.textContent = "Could not render Mermaid diagram. " + error.message;
+        block.before(message);
+      }
+    }
+
     function refreshContent(event) {
       let { data } = event;
       let contentDiv = document.querySelector(".markdown-body");
       contentDiv.innerHTML = data;
 
+      contentDiv.querySelectorAll("pre > code.language-mermaid").forEach(renderDiagram);
       addCopyCodeButtons();
       removeBulletPointsFromTaskListItem();
       setAttributeAllNodes("img", "referrerpolicy", "no-referrer");

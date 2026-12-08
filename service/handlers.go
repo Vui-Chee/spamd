@@ -56,6 +56,10 @@ func serveLocalImage(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, img)
 }
 
+func serveMermaid(w http.ResponseWriter, r *http.Request) {
+	http.ServeFileFS(w, r, f, "frontend/vendor/mermaid.min.js")
+}
+
 func serveCSS(w http.ResponseWriter, r *http.Request) {
 	githubMarkdownCSS, err := f.ReadFile(fsPrefix + "/" + "styles.css")
 	if err != nil {
@@ -83,6 +87,7 @@ func serveHTML(w http.ResponseWriter, r *http.Request) {
 		"URI":           r.URL.Path,
 		"Theme":         serviceConfig.Theme,
 		"RefreshPrefix": config.RefreshPrefix,
+		"MermaidPath":   config.MermaidPath,
 		"StylesPrefix":  config.StylesPrefix,
 	})
 }

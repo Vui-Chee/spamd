@@ -71,6 +71,7 @@ func start(l net.Listener) {
 	mux := middleware.RegexpHandler{
 		AdditionalCheck: redirectIfNotMarkdown,
 	}
+	mux.HandleFunc("^"+regexp.QuoteMeta(config.MermaidPath)+"$", serveMermaid)
 	mux.HandleFunc(config.StylesPrefix, serveCSS)
 	mux.HandleFunc(config.ImageRegex, serveLocalImage)
 	mux.HandleFunc(config.RefreshPattern(), watcher.RefreshContent)
@@ -91,7 +92,7 @@ func Shutdown() {
 }
 
 func redirectIfNotMarkdown(path string) bool {
-	if path == config.StylesPrefix {
+	if path == config.StylesPrefix || path == config.MermaidPath {
 		return true
 	}
 
